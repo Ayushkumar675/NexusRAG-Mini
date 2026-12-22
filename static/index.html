@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NexusRAG Demo — Dense vs Hybrid Retrieval</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <script src="/vendor/chart.umd.min.js" defer></script>
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-brand">
+      <div class="logo">NexusRAG Demo</div>
+      <div class="subtitle">Dense vs Hybrid retrieval on SEBI/RBI circulars</div>
+    </div>
+    <div class="status-chips" id="status-chips" aria-live="polite">
+      <span class="chip chip-neutral" id="chip-qdrant">Qdrant: checking…</span>
+      <span class="chip chip-neutral" id="chip-models">Models: …</span>
+      <span class="chip chip-neutral" id="chip-llm">LLM: …</span>
+      <span class="chip chip-neutral" id="chip-cache">Cache: …</span>
+    </div>
+    <div class="topbar-actions">
+      <button type="button" class="btn btn-secondary" id="btn-presenter" title="Toggle Presenter Mode (P)">Presenter (P)</button>
+      <button type="button" class="btn btn-secondary" id="btn-reset" title="Reset Session (R)">Reset (R)</button>
+      <button type="button" class="btn btn-secondary" id="btn-help" title="Keyboard Shortcuts (?)">Help (?)</button>
+    </div>
+  </header>
+
+  <div class="error-banner hidden" id="global-banner" role="alert"></div>
+
+  <nav class="tabbar" role="tablist" aria-label="Views">
+    <button type="button" class="tab active" role="tab" aria-selected="true" data-tab="pipeline" id="tab-btn-pipeline">
+      <span class="kbd">1</span> Pipeline
+    </button>
+    <button type="button" class="tab" role="tab" aria-selected="false" data-tab="compare" id="tab-btn-compare">
+      <span class="kbd">2</span> Live Compare
+    </button>
+    <button type="button" class="tab" role="tab" aria-selected="false" data-tab="benchmark" id="tab-btn-benchmark">
+      <span class="kbd">3</span> Benchmark
+    </button>
+  </nav>
+
+  <main class="container">
+    <!-- TAB 1: PIPELINE -->
+    <section id="tab-pipeline" class="tab-panel active">
+      <div class="card">
+        <div class="card-header">
+          <h2>End-to-End Architecture</h2>
+          <span class="muted">Click any stage for a plain-language explanation</span>
+        </div>
+        <div class="pipeline-layout">
+          <div class="pipeline-diagram" id="pipeline-diagram">
+            <button type="button" class="pipe-node" data-node="pdfs">
+              <div class="pipe-title">PDFs</div>
+              <div class="pipe-stat" id="pipe-docs-stat">— docs</div>
+            </button>
+            <div class="pipe-arrow">→</div>
+            <button type="button" class="pipe-node" data-node="chunk">
+              <div class="pipe-title">Parse &amp; Chunk</div>
+              <div class="pipe-stat" id="pipe-chunks-stat">— chunks</div>
+            </button>
+            <div class="pipe-arrow">→</div>
+            <div class="pipe-split">
+              <button type="button" class="pipe-node pipe-node-a" data-node="dense">
+                <div class="pipe-title">Dense Vector</div>
+                <div class="pipe-stat" id="pipe-dense-stat">NIM embed</div>
+              </button>
+              <button type="button" class="pipe-node pipe-node-b" data-node="sparse">
+                <div class="pipe-title">Sparse BM25</div>
+                <div class="pipe-stat" id="pipe-sparse-stat">IDF tokens</div>
+              </button>
+            </div>
+            <div class="pipe-arrow">→</div>
+            <button type="button" class="pipe-node" data-node="qdrant">
+              <div class="pipe-title">Qdrant Store</div>
+              <div class="pipe-stat" id="pipe-qdrant-stat">1 collection</div>
+            </button>
+            <div class="pipe-arrow">→</div>
+            <div class="pipe-split">
+              <button type="button" class="pipe-node pipe-node-a" data-node="base_a">
+                <div class="pipe-title">A: Dense-only</div>
+                <div class="pipe-stat">Top-5 cosine</div>
+              </button>
+              <button type="button" class="pipe-node pipe-node-b" data-node="base_b">
+                <div class="pipe-title">B: Hybrid RRF</div>
+                <div class="pipe-stat">Dense + BM25 → Top-5</div>
+              </button>
+            </div>
+            <div class="pipe-arrow">→</div>
+            <button type="button" class="pipe-node" data-node="llm">
+              <div class="pipe-title">NVIDIA NIM LLM</div>
+              <div class="pipe-stat">Same prompt + [E#]</div>
+            </button>
+          </div>
+          <aside class="pipe-explain" id="pipe-explain">
+            <h3>Stage Details</h3>
+            <p id="pipe-explain-body">Click any box in the pipeline diagram to see how it works and why it matters.</p>
+          </aside>
+        </div>
+      </div>
+
+      <div class="grid-two">
+        <div class="card">
+          <h2>What Is Held Constant?</h2>
+          <ul class="constant-list">
+            <li><strong>Same chunks:</strong> identical PyMuPDF section-aware chunks &amp; metadata.</li>
+            <li><strong>Same embeddings:</strong> identical dense vectors in one Qdrant collection.</li>
+            <li><strong>Same prompt &amp; LLM:</strong> identical <code>gen_demo_v1</code> grounded prompt, temperature 0.</li>
+            <li><strong>Same top-k:</strong> top 5 evidence passages passed to the generator.</li>
+          </ul>
+          <p class="highlight-note">Only the retrieval step differs — so any change in evidence or answer comes strictly from retrieval.</p>
+        </div>
+        <div class="card">
+          <h2>Fixed Parameters</h2>
+          <dl class="params-grid" id="params-card">
+            <dt>Dense Model</dt><dd id="param-dense">—</dd>
+            <dt>Sparse Model</dt><dd id="param-sparse">—</dd>
+            <dt>Generator LLM</dt><dd id="param-llm">—</dd>
+            <dt>Chunk Target</dt><dd>~220 words (max ~350 tokens)</dd>
+            <dt>Candidate Depth</dt><dd id="param-depth">20</dd>
+            <dt>RRF Constant k</dt><dd id="param-rrf">60</dd>
+            <dt>Final Top-k</dt><dd id="param-topk">5</dd>
+          </dl>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2>Corpus (<span id="corpus-count">0</span> documents)</h2>
+          <input type="search" id="corpus-search" class="input-compact" placeholder="Filter by title, issuer, circular #…" />
+        </div>
+        <div class="table-wrap">
+          <table class="data-table" id="corpus-table">
+            <thead>
+              <tr>
+                <th data-sort="title" class="sortable">Title</th>
+                <th data-sort="issuing_body" class="sortable">Issuer</th>
+                <th data-sort="year" class="sortable num">Year</th>
+                <th data-sort="pages" class="sortable num">Pages</th>
+                <th data-sort="chunks" class="sortable num">Chunks</th>
+              </tr>
+            </thead>
+            <tbody id="corpus-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: LIVE COMPARE -->
+    <section id="tab-compare" class="tab-panel">
+      <div class="card ask-card">
+        <form id="compare-form" class="ask-form">
+          <input type="text" id="question-input" class="question-input" placeholder="Ask about SEBI/RBI circulars, clause numbers, or rules…" autocomplete="off" />
+          <select id="filter-issuer" class="select-input" aria-label="Filter by issuer">
+            <option value="">Issuer: All</option>
+            <option value="SEBI">SEBI</option>
+            <option value="RBI">RBI</option>
+          </select>
+          <input type="number" id="filter-year" class="year-input" placeholder="Year" min="1990" max="2030" aria-label="Filter by year" />
+          <label class="checkbox-label">
+            <input type="checkbox" id="chk-generate" checked />
+            <span>Generate answers</span>
+          </label>
+          <button type="submit" class="btn btn-primary" id="btn-run">Run</button>
+        </form>
+        <div class="ask-meta">
+          <span class="muted" id="filter-note">Filters applied to A and B equally.</span>
+          <div class="dev-actions" id="dev-actions">
+            <button type="button" class="btn btn-small btn-secondary" id="btn-copy-trace" disabled>Copy trace JSON</button>
+            <button type="button" class="btn btn-small btn-secondary" id="btn-open-raw" disabled>Open raw response</button>
+          </div>
+        </div>
+        <div class="presets-bar" id="presets-bar"></div>
+        <div class="muted small-note">Presets are examples. The benchmark tab shows the whole picture.</div>
+      </div>
+
+      <div class="verdict-banner hidden" id="verdict-banner"></div>
+
+      <div class="compare-columns">
+        <!-- BASELINE A -->
+        <div class="baseline-col baseline-a" id="col-a">
+          <div class="col-header">
+            <span class="badge-baseline badge-a">A</span>
+            <h2>Dense-only</h2>
+          </div>
+          <div class="answer-card" id="answer-a">
+            <div class="answer-empty">Run a question or pick a preset to compare Dense-only vs Hybrid retrieval.</div>
+          </div>
+          <div class="metrics-strip" id="metrics-a"></div>
+          <div class="gold-line hidden" id="gold-a"></div>
+          <div class="evidence-list" id="evidence-a"></div>
+        </div>
+
+        <!-- BASELINE B -->
+        <div class="baseline-col baseline-b" id="col-b">
+          <div class="col-header">
+            <span class="badge-baseline badge-b">B</span>
+            <h2>Hybrid (dense + BM25, RRF)</h2>
+          </div>
+          <div class="answer-card" id="answer-b">
+            <div class="answer-empty">Hybrid merges semantic dense search and BM25 keyword search using Reciprocal Rank Fusion.</div>
+          </div>
+          <div class="metrics-strip" id="metrics-b"></div>
+          <div class="gold-line hidden" id="gold-b"></div>
+          <div class="evidence-list" id="evidence-b"></div>
+        </div>
+      </div>
+
+      <!-- HYBRID UNDER THE HOOD -->
+      <details class="card hood-panel" id="hood-panel" open>
+        <summary class="hood-summary">
+          <span>Hybrid Under the Hood — How RRF Fused Dense + BM25</span>
+          <span class="muted" id="hood-formula">Run a query to inspect rank contributions</span>
+        </summary>
+        <div class="hood-grid" id="hood-grid">
+          <div class="hood-col">
+            <h3>Dense Top 10 <span class="muted">(cosine)</span></h3>
+            <div id="hood-dense" class="hood-list"></div>
+          </div>
+          <div class="hood-col">
+            <h3>BM25 Top 10 <span class="muted">(keyword IDF)</span></h3>
+            <div id="hood-sparse" class="hood-list"></div>
+          </div>
+          <div class="hood-col">
+            <h3>Fused Top 5 <span class="muted">(RRF score)</span></h3>
+            <div id="hood-fused" class="hood-list"></div>
+          </div>
+        </div>
+      </details>
+
+      <!-- SESSION LOG -->
+      <details class="card history-panel" id="history-panel">
+        <summary class="hood-summary">
+          <span>Session Log (<span id="history-count">0</span>)</span>
+          <span class="muted">Click any row to reload from memory</span>
+        </summary>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Question</th>
+                <th>A Top-1</th>
+                <th>B Top-1</th>
+                <th>Agree?</th>
+                <th class="num">A ms</th>
+                <th class="num">B ms</th>
+              </tr>
+            </thead>
+            <tbody id="history-tbody"></tbody>
+          </table>
+        </div>
+      </details>
+    </section>
+
+    <!-- TAB 3: BENCHMARK -->
+    <section id="tab-benchmark" class="tab-panel">
+      <div class="card">
+        <div class="bench-header">
+          <div>
+            <h2 id="bench-title">Benchmark: — verified questions</h2>
+            <p class="caveat-line">Small sample — differences are indicative, not statistically significant.</p>
+          </div>
+          <div class="bench-controls">
+            <label class="checkbox-label dev-only-control" id="lbl-unverified">
+              <input type="checkbox" id="chk-unverified" />
+              <span>Include unverified (dev only)</span>
+            </label>
+            <button type="button" class="btn btn-primary" id="btn-run-bench">Run benchmark (B)</button>
+          </div>
+        </div>
+        <div class="bench-submeta">
+          <span class="chip chip-neutral" id="bench-run-badge">No run loaded</span>
+          <span class="muted" id="bench-timestamp">—</span>
+          <button type="button" class="btn btn-small btn-secondary hidden" id="btn-download-bench">Download results JSON</button>
+        </div>
+
+        <div class="bench-progress hidden" id="bench-progress">
+          <div class="progress-top">
+            <span id="bench-prog-text">Starting…</span>
+            <span class="tally-box">
+              <span class="badge-baseline badge-a">A</span> <strong id="tally-a">0</strong> hits
+              &nbsp;·&nbsp;
+              <span class="badge-baseline badge-b">B</span> <strong id="tally-b">0</strong> hits
+            </span>
+          </div>
+          <div class="progress-track"><div class="progress-fill" id="bench-prog-bar"></div></div>
+        </div>
+      </div>
+
+      <div class="kpi-grid" id="kpi-grid"></div>
+
+      <div class="charts-grid">
+        <div class="card chart-card">
+          <h3>Overall Recall@k &amp; MRR (A vs B)</h3>
+          <canvas id="chart-overall" height="200"></canvas>
+        </div>
+        <div class="card chart-card">
+          <h3>Recall@5 by Question Category</h3>
+          <canvas id="chart-category" height="200"></canvas>
+        </div>
+        <div class="card chart-card">
+          <h3>Retrieval Latency p50 / p95 (ms)</h3>
+          <canvas id="chart-latency" height="200"></canvas>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2>Per-Question Results</h2>
+          <div class="table-filters">
+            <select id="bench-cat-filter" class="select-input">
+              <option value="">All categories</option>
+              <option value="identifier">identifier</option>
+              <option value="semantic">semantic</option>
+              <option value="mixed">mixed</option>
+            </select>
+            <label class="checkbox-label">
+              <input type="checkbox" id="chk-diff-only" />
+              <span>Only where A and B differ</span>
+            </label>
+            <input type="search" id="bench-search" class="input-compact" placeholder="Search questions…" />
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Category</th>
+                <th>Question (click row to inspect in Live Compare)</th>
+                <th>A (Dense)</th>
+                <th>B (Hybrid)</th>
+                <th>Δ</th>
+              </tr>
+            </thead>
+            <tbody id="bench-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Run Configuration Snapshot</h2>
+        <dl class="params-grid" id="bench-meta-grid"></dl>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span>Informational only — not legal or financial advice.</span>
+    <span id="footer-corpus">— documents, public SEBI/RBI sources.</span>
+  </footer>
+
+  <!-- EVIDENCE / RAW / HELP MODAL -->
+  <div class="modal-backdrop hidden" id="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 id="modal-title">Details</h3>
+        <button type="button" class="btn btn-small btn-secondary" id="modal-close" aria-label="Close">Close (Esc)</button>
+      </div>
+      <div class="modal-meta muted" id="modal-meta"></div>
+      <pre class="modal-body" id="modal-body"></pre>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-primary hidden" id="modal-copy">Copy citation</button>
+      </div>
+    </div>
+  </div>
+</body>
+</html>
