@@ -1,0 +1,12 @@
+fastapi
+uvicorn
+qdrant-client
+fastembed
+pymupdf
+openai
+pydantic
+pydantic-settings
+python-dotenv
+numpy
+httpx
+pytest
